@@ -1,0 +1,201 @@
+---
+title: "Exercise 5: Factor Analysis of Sales Performance and Test Scores"
+author: '246142A : Adithya Wijesinghe'
+date: "2026-09-04"
+output: github_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+```{r}
+library(psych)
+```
+
+# Data
+
+```{r}
+sales <- read.table("T9-12.DAT", header = TRUE)
+colnames(sales) <- c("X1_Growth", "X2_Profit", "X3_NewAcct",
+                      "X4_Creativity", "X5_Mechanical", "X6_Abstract", "X7_Math")
+str(sales)
+head(sales)
+```
+
+X1–X3 are performance measures (sales growth, profitability, new-account sales) and X4–X7
+are test scores (creativity, mechanical reasoning, abstract reasoning, mathematical ability).
+
+# (a) Standardizing the variables
+
+```{r}
+sales_mean <- colMeans(sales)
+sales_sd   <- apply(sales, 2, sd)
+Z <- scale(sales) 
+
+sales_mean
+sales_sd
+head(Z)
+
+R <- cor(sales)   
+round(R, 3)
+```
+
+Because the seven variables are on very different scales (raw sales scores vs.
+test scores out of ~20–50), each variable is standardized to mean 0, variance 1
+before factor analysis. All factor models below are fit on the correlation
+matrix `R`.
+
+# (b) Principal Component method
+
+```{r}
+pc2 <- principal(R, nfactors = 2, rotate = "varimax", n.obs = 50, scores = TRUE)
+pc3 <- principal(R, nfactors = 3, rotate = "varimax", n.obs = 50, scores = TRUE)
+```
+
+## Two-factor PC solution
+
+```{r}
+print(pc2$loadings, cutoff = 0.3, sort = TRUE)
+pc2$communality        
+1 - pc2$communality     
+pc2$Vaccounted         
+```
+
+## Three-factor PC solution
+
+```{r}
+print(pc3$loadings, cutoff = 0.3, sort = TRUE)
+pc3$communality
+1 - pc3$communality
+pc3$Vaccounted
+```
+
+## Factor scores (regression method)
+
+```{r}
+Zn <- as.matrix(Z)
+pc2_scores <- Zn %*% pc2$weights
+pc3_scores <- Zn %*% pc3$weights
+head(pc2_scores)
+head(pc3_scores)
+```
+
+# (c) Maximum Likelihood method
+
+```{r}
+ml2 <- fa(R, nfactors = 2, rotate = "varimax", fm = "ml", n.obs = 50, scores = TRUE)
+ml3 <- fa(R, nfactors = 3, rotate = "varimax", fm = "ml", n.obs = 50, scores = TRUE)
+
+
+ml2_test <- factanal(covmat = R, factors = 2, n.obs = 50, rotation = "varimax")
+ml3_test <- factanal(covmat = R, factors = 3, n.obs = 50, rotation = "varimax")
+```
+
+## Two-factor ML solution
+
+```{r}
+print(ml2$loadings, cutoff = 0.3, sort = TRUE)
+ml2$communality
+1 - ml2$communality
+ml2$Vaccounted
+ml2_test  
+```
+
+## Three-factor ML solution
+
+```{r}
+print(ml3$loadings, cutoff = 0.3, sort = TRUE)
+ml3$communality
+1 - ml3$communality
+ml3$Vaccounted
+ml3_test
+```
+
+## Factor scores (regression method)
+
+```{r}
+ml2_scores <- Zn %*% ml2$weights
+ml3_scores <- Zn %*% ml3$weights
+head(ml2_scores)
+head(ml3_scores)
+```
+
+# (d) Comparison of PC and ML solutions
+
+```{r}
+cbind(PC_2f = pc2$Vaccounted["Cumulative Var", 2],
+      PC_3f = pc3$Vaccounted["Cumulative Var", 3],
+      ML_2f = sum(ml2$Vaccounted["Proportion Var", ]),
+      ML_3f = sum(ml3$Vaccounted["Proportion Var", ]))
+```
+
+Loadings. In the ML 2-factor solution the structure is fairly clean:
+Factor 1 loads heavily on X1, X2, X3, X6, X7 (0.62–0.95) — i.e. sales growth,
+profitability, new-account sales, abstract reasoning and mathematical ability
+— so it reads as a general "sales performance / reasoning ability" factor.
+Factor 2 loads almost entirely on X4 (creativity, 0.99), so it reads as a
+"creativity" factor. X5 (mechanical reasoning) is the one variable that does
+not attach cleanly to either factor (loadings around 0.50 on both) in any
+model — it is the weakest, most ambiguous test in the whole battery. The
+PC 2-factor solution shows the same rough grouping but with noticeably
+more cross-loading: X1, X2, X3 all load moderately on both rotated
+components (e.g. X2: 0.67 / 0.66) instead of cleanly on one, so the PC simple
+structure is less sharp than the ML simple structure.
+
+Variance explained. The PC method, by construction, explains more of the
+total standardized variance for a given number of factors (85.3% for 2
+factors, 92.4% for 3), because it does not separate variance into common vs.
+unique up front — it simply retains the first m components. The ML method
+explains less total variance (80.2% for 2 factors, 90.6% for 3) because it
+fits a genuine common-factor model that first partitions each variable's
+variance into a communality and a specific/unique part, so its explained
+variance reflects common variance only — a more honest number for factor
+analysis purposes.
+
+Formal test for number of factors. The likelihood-ratio test from
+`factanal` rejects both the 2-factor model ($\chi^2$ = 117.2, df = 8, p $\approx$ 1.3e-21)
+and the 3-factor model ($\chi^2$ = 62.2, df = 3, p $\approx$ 2.0e-13) at any conventional
+significance level. This is a known feature of this test with n = 50: it is
+very sensitive to even small departures from a perfect fit, so a rejection
+here does not necessarily mean the factor structure is useless — it means the
+model is not a statistically perfect fit. Because of this, the choice
+between 2 and 3 factors is better made on parsimony/interpretability grounds
+than on this test alone.
+
+Two vs. three factors. Going from 2 to 3 factors adds only a modest amount
+of additional explained variance (PC: 85.3% → 92.4%; ML: 80.2% → 90.6%), and
+the third factor does not add a clean, separately interpretable group of
+variables — in both methods the extra factor mostly re-splits X1/X2/X3/X5
+across three components instead of isolating a new, substantively meaningful
+dimension. On parsimony and interpretability grounds the.2-factor solutio.
+is preferred: Factor 1 = sales performance / reasoning ability, Factor 2 =
+creativity.
+
+PC vs. ML, 2 factors. Between the two 2-factor solutions, the.ML
+2-factor solutio. is preferred as the final model: it gives a sharper simple
+structure (less cross-loading on X1–X3), is based on an explicit statistical
+model with a documented goodness-of-fit test, and its two factors map onto
+substantively distinct, easy-to-name constructs (performance/reasoning vs.
+creativity). The PC 2-factor solution is kept as a supporting cross-check,
+since it broadly agrees on which variables belong together.
+
+# (e) Factor score for a new salesperson
+
+New salesperson: $x' = [110, 98, 105, 15, 18, 12, 35]$.
+
+```{r}
+x_new <- c(110, 98, 105, 15, 18, 12, 35)
+z_new <- (x_new - sales_mean) / sales_sd
+z_new
+
+
+f_new <- z_new %*% ml2$weights
+f_new
+```
+
+Using the sample means and standard deviations from the original 50
+salespeople to standardize the new salesperson's scores, and then applying the
+regression-method scoring weights from the preferred ML two-factor model, the
+new salesperson's estimated factor scores are shown above (Factor 1 = sales
+performance, Factor 2 = cognitive/test ability).

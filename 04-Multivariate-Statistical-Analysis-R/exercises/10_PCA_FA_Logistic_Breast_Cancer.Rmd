@@ -1,0 +1,362 @@
+---
+title: "Practical Exam: PCA, Factor Analysis and Logistic Regression (Breast Cancer Diagnostics)"
+author: "246142A : Adithya Wijesinghe"
+date: "2026-10-30"
+output: github_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, warning = FALSE, message = FALSE, fig.width = 7, fig.height = 4.5, dpi = 150)
+library(ggplot2)
+library(reshape2)
+library(corrplot)
+library(psych)
+library(GPArotation)
+library(pROC)
+library(gridExtra)
+```
+
+# Task 1: Data Preprocessing and Exploration
+
+## 1a. Loading and checking the data
+
+```{r load}
+base <- c("radius", "texture", "perimeter", "area", "smoothness",
+          "compactness", "concavity", "concave_points", "symmetry", "fractal_dimension")
+cn <- c("id", "diagnosis", paste0(base, "_mean"), paste0(base, "_se"), paste0(base, "_worst"))
+wdbc <- read.csv("wdbc.data", header = FALSE, col.names = cn)
+dim(wdbc)
+table(wdbc$diagnosis)
+```
+
+```{r quality}
+sum(is.na(wdbc))
+sum(duplicated(wdbc$id))
+sum(duplicated(wdbc[, -1]))
+
+feat <- wdbc[, 3:32]
+z <- scale(feat)
+
+iqr_count <- function(x) {
+  q <- quantile(x, c(0.25, 0.75))
+  sum(x < q[1] - 1.5 * diff(q) | x > q[2] + 1.5 * diff(q))
+}
+
+outlier_tab <- data.frame(
+  feature = colnames(feat),
+  beyond_3sd = colSums(abs(z) > 3),
+  iqr_flags = sapply(feat, iqr_count)
+)
+head(outlier_tab[order(-outlier_tab$beyond_3sd), ], 8)
+round(max(abs(z)), 2)
+```
+
+The dataset has `r sum(is.na(wdbc))` missing values and `r sum(duplicated(wdbc$id))` duplicated IDs, and no fully duplicated rows (`r sum(duplicated(wdbc[, -1]))`), so nothing had to be removed. Some features, mainly the standard error columns along with compactness and concavity, have observations beyond three standard deviations, and the largest absolute z score is `r round(max(abs(z)), 2)`. These are not data entry errors. Large tumors naturally produce very large area and perimeter values, and the measurements all sit inside plausible ranges for nuclei. Removing them would throw away exactly the large malignant cases we want to detect, so all 569 samples are kept. The only cleaning done is dropping the ID column, which carries no information, and converting diagnosis into a factor.
+
+```{r clean}
+dat <- feat
+dat$diagnosis <- factor(wdbc$diagnosis, levels = c("B", "M"), labels = c("Benign", "Malignant"))
+table(dat$diagnosis)
+```
+
+## 1b. Standardizing the features
+
+```{r scale}
+X <- scale(feat)
+round(range(colMeans(X)), 6)
+round(range(apply(X, 2, sd)), 6)
+```
+
+After scaling every feature has a mean of 0 and a standard deviation of 1. This matters because area is measured in hundreds or thousands while smoothness is around 0.1, and without scaling PCA and FA would be dominated by the large unit features only because of their units.
+
+## 1c. Summary statistics and visualizations
+
+```{r summary}
+round(describe(feat)[, c("mean", "sd", "median", "min", "max", "skew")], 2)
+```
+
+```{r hist, fig.height=6.5}
+long <- melt(data.frame(feat[, 1:10], diagnosis = dat$diagnosis), id.vars = "diagnosis")
+ggplot(long, aes(value, fill = diagnosis)) +
+  geom_histogram(bins = 30, alpha = 0.6, position = "identity") +
+  facet_wrap(~variable, scales = "free") +
+  scale_fill_manual(values = c("steelblue", "firebrick")) +
+  labs(title = "Distribution of the mean features by diagnosis", x = "Value", y = "Count") +
+  theme_minimal()
+```
+
+```{r box, fig.height=6.5}
+ggplot(long, aes(diagnosis, value, fill = diagnosis)) +
+  geom_boxplot(alpha = 0.7) +
+  facet_wrap(~variable, scales = "free_y") +
+  scale_fill_manual(values = c("steelblue", "firebrick")) +
+  labs(title = "Mean features by diagnosis", x = "", y = "Value") +
+  theme_minimal() +
+  theme(legend.position = "none")
+```
+
+```{r heat, fig.height=7, fig.width=7}
+cm <- cor(feat)
+corrplot(cm, method = "color", type = "upper", order = "hclust", tl.cex = 0.55, tl.col = "black")
+n_high <- sum(abs(cm[upper.tri(cm)]) > 0.9)
+n_high
+round(max(cm[upper.tri(cm)]), 3)
+```
+
+Most features are right skewed, especially area, concavity and the standard error features, and the malignant group sits clearly to the right of the benign group for size related features. The box plots show that malignant tumors have higher medians and wider spread for radius, perimeter, area, compactness, concavity and concave points, while symmetry and fractal dimension overlap a lot between the two groups, so they are weaker on their own.
+
+The heatmap shows heavy multicollinearity. Radius, perimeter and area are almost perfectly correlated (the highest pair has a correlation of `r round(max(cm[upper.tri(cm)]), 3)`), and compactness, concavity and concave points move together as well. There are `r n_high` feature pairs with an absolute correlation above 0.9. The mean and worst versions of each measurement also track each other closely. This much redundancy means the 30 columns really carry only a handful of independent ideas, which is exactly why PCA and FA are a good fit and why a regression on the raw features would be unstable.
+
+# Task 2: Principal Component Analysis
+
+## 2a. Variance explained
+
+```{r pca}
+pca <- prcomp(X)
+ev <- pca$sdev^2
+pve <- ev / sum(ev)
+cum <- cumsum(pve)
+
+pca_tab <- data.frame(PC = paste0("PC", 1:10), Eigenvalue = ev[1:10],
+                      Variance_pct = pve[1:10] * 100, Cumulative_pct = cum[1:10] * 100)
+knitr::kable(pca_tab, digits = 2)
+
+k90 <- which(cum >= 0.90)[1]
+k95 <- which(cum >= 0.95)[1]
+c(k90 = k90, k95 = k95, kaiser = sum(ev > 1))
+```
+
+The first component alone explains `r round(pve[1] * 100, 1)`% of the total variance and the second adds `r round(pve[2] * 100, 1)`%. The minimum number of components needed to pass 90% is `r k90`, which together explain `r round(cum[k90] * 100, 1)`%. Reaching 95% would need `r k95` components. So 30 correlated measurements compress to about `r k90` dimensions with very little loss.
+
+## 2b. Scree plot
+
+```{r scree, fig.height=4}
+p1 <- ggplot(data.frame(PC = 1:30, ev = ev), aes(PC, ev)) +
+  geom_line(color = "steelblue") + geom_point(color = "steelblue") +
+  geom_hline(yintercept = 1, linetype = "dashed", color = "firebrick") +
+  labs(title = "Scree plot", x = "Principal component", y = "Eigenvalue") +
+  theme_minimal()
+
+p2 <- ggplot(data.frame(PC = 1:30, cum = cum * 100), aes(PC, cum)) +
+  geom_line(color = "darkgreen") + geom_point(color = "darkgreen") +
+  geom_hline(yintercept = 90, linetype = "dashed", color = "firebrick") +
+  geom_vline(xintercept = k90, linetype = "dotted") +
+  labs(title = "Cumulative variance explained", x = "Principal component", y = "Cumulative %") +
+  theme_minimal()
+
+grid.arrange(p1, p2, ncol = 2)
+```
+
+The scree plot drops sharply after the first component and then flattens out into a long tail, with the elbow around the third to fifth component. Only `r sum(ev > 1)` components have an eigenvalue above 1 (the dashed red line). The dotted line on the right plot marks where the 90% mark is crossed at component `r k90`. Everything after that adds very little new information.
+
+## 2c. Loadings and interpretation
+
+```{r loadings}
+L <- pca$rotation[, 1:4]
+round(L, 2)
+
+top_feats <- lapply(1:4, function(j) names(sort(abs(L[, j]), decreasing = TRUE))[1:6])
+names(top_feats) <- paste0("PC", 1:4)
+top_feats
+```
+
+```{r loadplot, fig.height=8}
+ld <- melt(data.frame(feature = rownames(L), L), id.vars = "feature")
+ggplot(ld, aes(reorder(feature, value), value, fill = value > 0)) +
+  geom_col() +
+  coord_flip() +
+  facet_wrap(~variable, ncol = 4) +
+  scale_fill_manual(values = c("steelblue", "firebrick")) +
+  labs(title = "Loadings of the first four components", x = "", y = "Loading") +
+  theme_minimal(base_size = 8) +
+  theme(legend.position = "none")
+```
+
+PC1 has loadings of the same sign on almost every feature, with the largest weights on concave points, concavity and compactness, followed by the worst perimeter and radius. It behaves like an overall tumor size and irregularity score. A sample with a very high score on one end is a big tumor with a rough, indented boundary, and a sample at the other end is a small, round, regular one. Since cancerous nuclei tend to be larger and more deformed, this is the component most closely tied to malignancy.
+
+PC2 is led by the fractal dimension features (mean, standard error and worst) and compactness, and these pull in the opposite direction to mean radius and area. So PC2 contrasts how complex and fine the outline of the nucleus is against how big the nucleus is. A small tumor can still score high on it if its edge is very uneven.
+
+PC3 is driven mainly by the standard error features of texture, smoothness and symmetry, plus symmetry worst and the standard errors of radius and perimeter. It reflects how much the measurements vary inside one sample, so it is a heterogeneity component and not an average level.
+
+PC4 is made up of the texture features (worst, mean and standard error) together with smoothness mean. It captures how uneven the grey scale intensity is inside the nucleus, which is a separate idea from size and from border shape.
+
+## 2d. Projections coloured by diagnosis
+
+```{r scatter, fig.height=4, fig.width=10}
+sc <- data.frame(pca$x[, 1:3], diagnosis = dat$diagnosis)
+mk <- function(xv, yv) {
+  ggplot(sc, aes(.data[[xv]], .data[[yv]], color = diagnosis)) +
+    geom_point(alpha = 0.6, size = 1.4) +
+    stat_ellipse(level = 0.9) +
+    scale_color_manual(values = c("steelblue", "firebrick")) +
+    labs(title = paste(yv, "vs", xv)) +
+    theme_minimal(base_size = 9)
+}
+grid.arrange(mk("PC1", "PC2"), mk("PC1", "PC3"), mk("PC2", "PC3"), ncol = 3)
+```
+
+On PC1 against PC2 the benign and malignant samples form two largely separate clouds, and the split happens almost entirely along PC1. A small band in the middle has overlap, which are the borderline cases that a classifier would find hardest. PC1 against PC3 gives a similar picture, because the separation again comes from PC1 and PC3 adds very little. PC2 against PC3 shows heavy overlap, which tells us that boundary complexity and within sample variability do not separate the classes well on their own. So most of the diagnostic signal sits in the size and irregularity direction, and a model using only the first few components should already do well.
+
+# Task 3: Factor Analysis
+
+## 3a. Number of factors
+
+```{r pa, fig.height=4.5}
+pa <- fa.parallel(X, fa = "fa", n.iter = 50, main = "Parallel analysis scree plot")
+nf <- pa$nfact
+nf
+```
+
+Parallel analysis compares the eigenvalues of the data with eigenvalues from random data of the same size, and keeps factors only while the real data is above the random line. It suggests `r pa$nfact` factors. The Kaiser rule gave `r sum(ev > 1)` eigenvalues above 1, which agrees, and the scree plot flattens after about this point. So `r nf` factors are used. Fewer factors would merge ideas that clearly differ, such as texture and symmetry.
+
+## 3b. Factor analysis and 3c. Rotation
+
+```{r fa}
+fa_none <- fa(X, nfactors = nf, rotate = "none", fm = "minres")
+fa_var <- fa(X, nfactors = nf, rotate = "varimax", fm = "minres", scores = "regression")
+fa_obl <- fa(X, nfactors = nf, rotate = "oblimin", fm = "minres")
+
+print(fa_none$loadings, cutoff = 0.3, digits = 2)
+```
+
+```{r fa_rot}
+print(fa_var$loadings, cutoff = 0.3, digits = 2)
+round(fa_obl$Phi, 2)
+round(fa_var$Vaccounted["Cumulative Var", nf] * 100, 1)
+```
+
+The unrotated solution puts most features on the first factor with a lot of cross loadings on the second, so it is a general factor and the others are difficult to name. Varimax rotation redistributes the loadings so each feature has one high loading and small values elsewhere, which gives a much cleaner structure that can be read directly. The `r nf` factors together explain `r round(fa_var$Vaccounted["Cumulative Var", nf] * 100, 1)`% of the total variance. Oblimin was also tried, and the factor correlation matrix shows that some factors are related to each other, which is realistic since big tumors tend to also be irregular. The loadings look similar to varimax, so varimax is kept because it gives uncorrelated factor scores that are better for the regression step. R also gave an ultra Heywood warning, which means the model estimated a communality above 1 for at least one very highly correlated feature such as radius, perimeter or area. This is common when features are nearly duplicates of each other, and it means the factor scores should be read as approximate.
+
+## 3d. Factor loadings and interpretation
+
+```{r fadiag, fig.height=8, fig.width=8}
+fa.diagram(fa_var, cut = 0.3, digits = 2, main = "Varimax factor loading diagram")
+```
+
+```{r faheat, fig.height=7}
+fl <- melt(unclass(fa_var$loadings))
+ggplot(fl, aes(Var2, reorder(Var1, value), fill = value)) +
+  geom_tile() +
+  geom_text(aes(label = round(value, 2)), size = 2) +
+  scale_fill_gradient2(low = "steelblue", mid = "white", high = "firebrick", limits = c(-1, 1)) +
+  labs(title = "Varimax loading matrix", x = "", y = "", fill = "Loading") +
+  theme_minimal(base_size = 8)
+```
+
+The size factor has high loadings on radius, perimeter and area for both the mean and worst versions, along with the standard errors of radius, perimeter and area and concave points. It represents how big the tumor nuclei are.
+
+The shape irregularity factor groups compactness, concavity, concave points and fractal dimension, including their standard error versions. These all describe how uneven, indented or complicated the boundary is, so this factor separates smooth round nuclei from rough deformed ones.
+
+The smoothness factor is led by smoothness mean and smoothness worst, with some weight from compactness and fractal dimension. It describes how evenly the radial lengths of the nucleus edge vary.
+
+The variability factor holds the standard error versions of texture, smoothness, radius and symmetry. It shows how much these measurements vary inside one sample and not their average level.
+
+The texture factor holds texture mean and texture worst, and it reflects the variation in grey scale intensity inside the nucleus.
+
+The symmetry factor has high loadings on symmetry mean, worst and standard error, and it describes how balanced the shape of the nucleus is.
+
+The numbering of the factors in the printed output comes in a different order from this list, so match them by the features that load highly and not by the factor number.
+
+# Task 4: Logistic Regression with PCA and FA Predictors
+
+## 4a. Choosing predictors
+
+```{r predictors}
+k_pca <- k90
+pca_df <- data.frame(pca$x[, 1:k_pca])
+fa_df <- data.frame(fa_var$scores)
+y <- as.integer(dat$diagnosis == "Malignant")
+c(pca_components = ncol(pca_df), fa_factors = ncol(fa_df))
+```
+
+For PCA the first `r k_pca` components are used because they explain `r round(cum[k_pca] * 100, 1)`% of the variance, which meets the 90% target while still dropping the noisy tail. For FA all `r nf` factors are used, since they were chosen by parallel analysis and each one has a clear meaning, so removing any would lose an interpretable group of features.
+
+## 4b. Train and test split
+
+```{r split}
+set.seed(2026)
+idx <- unlist(lapply(split(seq_along(y), y), function(i) sample(i, round(0.8 * length(i)))))
+
+train_pca <- cbind(pca_df[idx, ], y = y[idx])
+test_pca <- cbind(pca_df[-idx, ], y = y[-idx])
+train_fa <- cbind(fa_df[idx, ], y = y[idx])
+test_fa <- cbind(fa_df[-idx, ], y = y[-idx])
+
+c(train = length(idx), test = length(y) - length(idx))
+round(prop.table(table(y[idx])), 3)
+round(prop.table(table(y[-idx])), 3)
+```
+
+An 80/20 split is used, sampled separately inside each class so the training and test sets keep the same benign to malignant ratio as the full data.
+
+## 4c. Logistic regression models
+
+```{r models}
+m_pca <- glm(y ~ ., data = train_pca, family = binomial)
+m_fa <- glm(y ~ ., data = train_fa, family = binomial)
+
+round(summary(m_pca)$coefficients, 3)
+round(summary(m_fa)$coefficients, 3)
+```
+
+Logistic regression suits this task because the outcome is binary, malignant or benign. It models the log odds of malignancy as a linear function of the predictors and returns a probability between 0 and 1, which can be turned into a class using a cutoff. A normal linear regression would give values outside 0 and 1 and its errors would not be normal for a 0 or 1 outcome. Because the PCA scores and the varimax factor scores are uncorrelated with each other, the multicollinearity that would damage a regression on the raw features is gone, and the coefficients can be read on their own. The size factor has a very large coefficient, which pushes some fitted probabilities to almost exactly 0 or 1, so this factor alone separates most cases.
+
+## 4d. Performance on the test set
+
+```{r perf}
+perf <- function(actual, prob, cut = 0.5) {
+  pred <- as.integer(prob > cut)
+  tp <- sum(pred == 1 & actual == 1)
+  tn <- sum(pred == 0 & actual == 0)
+  fp <- sum(pred == 1 & actual == 0)
+  fn <- sum(pred == 0 & actual == 1)
+  acc <- (tp + tn) / length(actual)
+  prec <- tp / (tp + fp)
+  rec <- tp / (tp + fn)
+  f1 <- 2 * prec * rec / (prec + rec)
+  r <- roc(actual, prob, quiet = TRUE)
+  list(cm = table(Actual = factor(actual, levels = 0:1, labels = c("Benign", "Malignant")),
+                  Predicted = factor(pred, levels = 0:1, labels = c("Benign", "Malignant"))),
+       metrics = c(Accuracy = acc, Precision = prec, Recall = rec, F1 = f1, AUC = as.numeric(auc(r))),
+       roc = r)
+}
+
+res_pca <- perf(test_pca$y, predict(m_pca, test_pca, type = "response"))
+res_fa <- perf(test_fa$y, predict(m_fa, test_fa, type = "response"))
+
+res_pca$cm
+res_fa$cm
+knitr::kable(round(rbind(PCA = res_pca$metrics, FA = res_fa$metrics), 3))
+```
+
+Malignant is treated as the positive class. Accuracy is the share of all test samples classified correctly. Precision tells us that when the model says malignant, how often that is true, so low precision means healthy patients are being sent for unnecessary follow up. Recall tells us how many of the truly malignant tumors the model caught, and this is the most important number here because a missed cancer is far more costly than a false alarm. The F1 score balances precision and recall in one value, and AUC shows how well the model ranks malignant above benign across all cutoffs.
+
+The PCA model reached an accuracy of `r round(res_pca$metrics["Accuracy"], 3)`, a recall of `r round(res_pca$metrics["Recall"], 3)` and an F1 of `r round(res_pca$metrics["F1"], 3)`. The FA model reached an accuracy of `r round(res_fa$metrics["Accuracy"], 3)`, a recall of `r round(res_fa$metrics["Recall"], 3)` and an F1 of `r round(res_fa$metrics["F1"], 3)`. Both are strong, which confirms that a handful of reduced features carry nearly all the information needed to tell the two tumor types apart.
+
+## 4e. Comparison of the PCA and FA models
+
+```{r roc, fig.height=4.5}
+plot(res_pca$roc, col = "steelblue", lwd = 2, legacy.axes = TRUE, main = "ROC curves on the test set")
+lines(res_fa$roc, col = "firebrick", lwd = 2)
+legend("bottomright", legend = c(paste("PCA, AUC =", round(res_pca$metrics["AUC"], 3)),
+                                 paste("FA, AUC =", round(res_fa$metrics["AUC"], 3))),
+       col = c("steelblue", "firebrick"), lwd = 2, bty = "n")
+```
+
+On this test split both models have very similar accuracy (`r round(res_pca$metrics["Accuracy"], 3)` for PCA and `r round(res_fa$metrics["Accuracy"], 3)` for FA), and the AUC values are `r round(res_pca$metrics["AUC"], 3)` for PCA and `r round(res_fa$metrics["AUC"], 3)` for FA. The gap is small and with only `r nrow(test_pca)` test samples a difference of one case can swing the numbers, so the two models should be treated as close in predictive power. The PCA model misses `r res_pca$cm["Malignant", "Benign"]` malignant tumors and wrongly flags `r res_pca$cm["Benign", "Malignant"]` benign one, and the FA model misses `r res_fa$cm["Malignant", "Benign"]` and wrongly flags `r res_fa$cm["Benign", "Malignant"]`. The bigger difference is interpretability. A PCA component is a mix of almost all 30 features, so a coefficient on PC1 is hard to explain to a doctor. An FA factor such as the shape irregularity factor or the size factor has a plain meaning, so its coefficient tells us directly whether more irregular or larger nuclei raise the odds of malignancy.
+
+# Task 5: Summary and Insights
+
+## 5a. PCA compared with FA
+
+PCA is a variance maximizing tool. Its components are built to hold as much total variance as possible, and each one is a combination of every feature, which makes the first component a broad size and irregularity score that is useful but not very specific. FA assumes a smaller number of hidden factors causing the correlations among features, and after rotation each factor lines up with a group of related features. In this dataset FA gave the more meaningful structure because the factors map neatly onto size, shape irregularity, smoothness, variability, texture and symmetry, which are ideas a pathologist already uses. For model performance the two were practically tied on the test set, with the `r ifelse(res_pca$metrics["AUC"] >= res_fa$metrics["AUC"], "PCA", "FA")` model having the slightly higher AUC, so the choice between them should be made on interpretability and purpose and not on accuracy.
+
+## 5b. Patterns relevant to diagnosis
+
+Both methods point to the same story. Tumor size and boundary irregularity are the strongest signals for malignancy. This shows up as the dominant PC1 and the size and shape factors, as the clear separation along PC1 in the scatter plots, and as the higher medians for radius, perimeter, area, concavity and concave points in the box plots. Malignant nuclei tend to be larger and have more deformed, indented outlines. In the FA logistic model the size factor has by far the largest coefficient, followed by the smoothness and texture factors, with symmetry and shape irregularity contributing less. So texture and smoothness add useful independent information beyond size. The variability factor built from standard errors is not significant on its own, and individual symmetry and fractal dimension features overlap heavily between the classes in the box plots, so they are weaker indicators when used alone.
+
+## 5c. Strengths and limitations
+
+PCA is simple, needs no assumptions about the data structure, always gives a unique solution and keeps the maximum variance in the fewest dimensions. It produces uncorrelated scores that work well for prediction and for visualization. Its weakness is that the components mix many features, so they are hard to name, and the result depends on scaling and is sensitive to outliers. FA gives more readable factors, separates shared variance from unique noise and allows rotation for a cleaner structure. Its limitations are that the number of factors is a judgement call, the solution is not unique because of rotation, it needs a reasonably large sample and assumes a linear factor model, and the factor scores are estimates and not exact values. In this data the strong correlations, the skewed distributions and the outliers also reduce how well the normality assumption behind some FA methods holds.
+
+One limitation of the whole pipeline is that PCA and FA were fitted on all 569 samples before the train and test split. This is a small leak of test information into the training step. A stricter approach would fit the scaling, PCA and FA on the training data only and then project the test data using those same fitted objects. The results here are therefore slightly optimistic, and the test set is small, so the performance numbers carry some uncertainty.

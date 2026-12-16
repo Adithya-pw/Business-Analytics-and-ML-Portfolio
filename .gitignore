@@ -1,0 +1,28 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.env
+.ipynb_checkpoints/
+
+# R / RStudio
+.Rproj.user/
+.Rhistory
+.RData
+.Ruserdata
+*.Rproj
+*_cache/
+*_files/
+
+# Data (download separately; see each project README)
+*.csv
+*.DAT
+*.dat
+*.data
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

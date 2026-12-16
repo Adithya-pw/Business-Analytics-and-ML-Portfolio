@@ -1,0 +1,73 @@
+---
+title: "Exercise 6: Classification with LDA and Logistic Regression (Auto MPG)"
+author: '246142A : Adithya Wijesinghe'
+date: "2026-09-12"
+output: github_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+```{r}
+library(MASS)
+
+Auto <- read.csv("Auto.csv", header = TRUE, na.strings = "?")
+Auto <- na.omit(Auto)
+```
+
+# a)
+```{r}
+mpg01 <- as.numeric(Auto$mpg > median(Auto$mpg))
+Auto2 <- data.frame(Auto, mpg01)
+```
+
+# b)
+```{r}
+par(mfrow = c(2, 3))
+boxplot(cylinders ~ mpg01, data = Auto2, main = "Cylinders vs mpg01")
+boxplot(displacement ~ mpg01, data = Auto2, main = "Displacement vs mpg01")
+boxplot(horsepower ~ mpg01, data = Auto2, main = "Horsepower vs mpg01")
+boxplot(weight ~ mpg01, data = Auto2, main = "Weight vs mpg01")
+boxplot(acceleration ~ mpg01, data = Auto2, main = "Acceleration vs mpg01")
+boxplot(year ~ mpg01, data = Auto2, main = "Year vs mpg01")
+par(mfrow = c(1, 1))
+```
+cylinders, displacement, horsepower, and weight show the clearest separation between mpg01 = 0 and mpg01 = 1 groups — each drops sharply for high-mileage cars. acceleration and year show weaker but visible separation (high-mileage cars tend to be newer and slightly quicker to accelerate). The first four variables are used as predictors below.
+
+
+# c)
+```{r}
+set.seed(1)
+n <- nrow(Auto2)
+train_index <- sample(1:n, size = 0.7 * n)
+train <- Auto2[train_index, ]
+test  <- Auto2[-train_index, ]
+```
+
+# d)
+```{r}
+lda.fit <- lda(mpg01 ~ cylinders + displacement + horsepower + weight, data = train)
+lda.pred <- predict(lda.fit, test)$class
+lda.test.error <- mean(lda.pred != test$mpg01)
+lda.test.error
+```
+Test error ≈ 0.1186 (11.86%)
+
+# e)
+```{r}
+glm.fit <- glm(mpg01 ~ cylinders + displacement + horsepower + weight,
+               data = train, family = binomial)
+glm.probs <- predict(glm.fit, test, type = "response")
+glm.pred <- ifelse(glm.probs > 0.5, 1, 0)
+glm.test.error <- mean(glm.pred != test$mpg01)
+glm.test.error
+```
+Test error ≈ 0.0932 (9.32%)
+
+# f)
+```{r}
+cat("LDA test error:", lda.test.error, "\n")
+cat("Logistic regression test error:", glm.test.error, "\n")
+```
+Logistic regression outperforms LDA on this test split (9.32% vs 11.86% error). This suggests the decision boundary isn't well captured by LDA's assumption of shared, roughly Gaussian covariance across the two classes — likely due to cylinders being discrete/skewed rather than normally distributed. Logistic regression is the better model here.

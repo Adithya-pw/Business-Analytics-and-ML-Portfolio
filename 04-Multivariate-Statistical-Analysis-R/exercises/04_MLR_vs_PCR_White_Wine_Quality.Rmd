@@ -1,0 +1,291 @@
+---
+title: "Exercise 4: Multiple Linear Regression vs. Principal Component Regression (White Wine Quality)"
+author: '246142A : Adithya Wijesinghe'
+date: "2026-08-30"
+output: github_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+```{r setup2, include=FALSE}
+library(pls)
+library(corrplot)
+library(ggplot2)
+library(dplyr)
+```
+
+## Part 1: Data Acquisition and Preparation
+
+### Data Exploration
+
+```{r}
+wine <- read.csv("winequality-white.csv", sep = ";")
+str(wine)
+dim(wine)
+```
+The dataset contains 4,898 observations and 12 variables — 11 physicochemical
+predictors (all numeric/continuous, e.g. fixed acidity, volatile acidity,
+alcohol) and one response variable, `quality`, an integer score from 0–10
+based on sensory data.
+
+
+# Missing Values Check
+
+```{r}
+sum(is.na(wine))
+colSums(is.na(wine))
+```
+There are no missing values in the dataset, so no imputation or removal was necessary.
+
+```{r}
+# Function to count outliers using IQR method
+count_outliers <- function(x) {
+  Q1 <- quantile(x, 0.25)
+  Q3 <- quantile(x, 0.75)
+  IQR_val <- Q3 - Q1
+  lower <- Q1 - 1.5 * IQR_val
+  upper <- Q3 + 1.5 * IQR_val
+  sum(x < lower | x > upper)
+}
+
+outlier_counts <- sapply(wine[, 1:11], count_outliers)
+outlier_counts
+```
+### Outlier Detection
+
+Using the IQR method (1.5×IQR rule), several predictors show outliers — most
+notably chlorides (208), citric acid (270), and volatile acidity (186), while
+alcohol shows none. Given that these are natural physicochemical measurements
+of wine and not data entry errors, the outliers likely represent genuine
+variation in wine chemistry rather than noise. Removing them could discard
+legitimate extreme-quality wines, so they are retained in the dataset, and
+standardization (next step) will help reduce their influence in downstream
+modeling.
+
+```{r}
+wine_scaled <- wine
+wine_scaled[, 1:11] <- scale(wine[, 1:11])
+summary(wine_scaled)
+```
+### Standardization
+
+All 11 predictor variables were standardized (mean = 0, sd = 1) using `scale()`,
+while the response variable `quality` was left untouched. Standardization is
+necessary because the predictors are on very different scales (e.g. total
+sulfur dioxide ranges up to 289 mg/L while chlorides are around 0.045 g/L),
+and both PCA and PCR require standardized inputs to avoid variables with
+larger numeric ranges dominating the variance structure.
+
+### Distribution of the Response Variable
+```{r}
+ggplot(wine, aes(x = quality)) +
+  geom_bar(fill = "steelblue") +
+  labs(title = "Distribution of Wine Quality Scores",
+       x = "Quality Score", y = "Count")
+```
+Most wines received a quality score of 5, 6, or 7, while very few fall at the
+extremes (3, 4, 8, or 9). The distribution is roughly unimodal and bell-shaped,
+but heavily concentrated around the middle scores. This pattern is common in
+subjective sensory rating data, where raters tend to avoid extreme scores.
+
+### Distribution of Key Predictors
+```{r}
+par(mfrow = c(2, 3))
+hist(wine$alcohol, main = "Alcohol", col = "lightblue")
+hist(wine$volatile.acidity, main = "Volatile Acidity", col = "lightblue")
+hist(wine$residual.sugar, main = "Residual Sugar", col = "lightblue")
+hist(wine$density, main = "Density", col = "lightblue")
+hist(wine$pH, main = "pH", col = "lightblue")
+hist(wine$sulphates, main = "Sulphates", col = "lightblue")
+```
+Alcohol is right-skewed with most values between 9 and 11%. Volatile acidity
+and residual sugar are heavily right-skewed, with residual sugar showing a
+long tail extending toward 70 g/L, reflecting the presence of some very sweet
+wines. Density is tightly concentrated around 0.99–1.00 with a few extreme
+outliers stretching toward 1.03. pH is roughly symmetric and bell-shaped,
+centered around 3.2. Sulphates show mild right skew, with most values between
+0.3 and 0.6. Overall, several predictors (volatile acidity, residual sugar,
+density, sulphates) deviate from normality, which supports the earlier
+decision to standardize the data before further analysis.
+
+
+### Correlation Matrix and Predictor Relationships
+```{r}
+cor_matrix <- cor(wine[, 1:11])
+corrplot(cor_matrix, method = "color", type = "upper",
+         tl.col = "black", tl.srt = 45, addCoef.col = "black",
+         number.cex = 0.6)
+```
+The heatmap reveals several notable relationships among the predictors:
+
+- Density and residual sugar are strongly positively correlated — higher sugar
+  content increases the liquid's density.
+- Density and alcohol are strongly negatively correlated — alcohol is less
+  dense than a water/sugar solution, so higher alcohol content lowers density.
+- Free sulfur dioxide and total sulfur dioxide are strongly positively
+  correlated, which is expected since free SO2 is a component of total SO2.
+- Alcohol and residual sugar are moderately negatively correlated.
+
+These relationships indicate meaningful multicollinearity among the predictors.
+This motivates the comparison between MLR, which can become unstable when
+predictors are highly correlated, and PCR, which is specifically designed to
+handle multicollinearity by transforming correlated predictors into
+uncorrelated principal components.
+
+
+### PCA Visualization of Predictor Structure (Optional)
+```{r}
+pca_result <- prcomp(wine[, 1:11], scale. = TRUE)
+pca_scores <- as.data.frame(pca_result$x[, 1:2])
+pca_scores$quality <- wine$quality
+
+ggplot(pca_scores, aes(x = PC1, y = PC2, color = quality)) +
+  geom_point(alpha = 0.6) +
+  scale_color_gradient(low = "blue", high = "red") +
+  labs(title = "PCA: First Two Principal Components Colored by Quality",
+       x = "PC1", y = "PC2")
+```
+The first two principal components together explain a moderate share of the
+total variance (see the summary() output above). There is no sharp separation
+of quality scores in the PC1–PC2 plane, which suggests that wine quality is
+not driven by one or two dominant directions of chemical variation alone —
+consistent with quality being a subtle, multi-factor sensory judgment.
+
+### Train-Test Split
+```{r}
+set.seed(2451)
+train_index <- sample(1:nrow(wine), size = 0.8 * nrow(wine))
+train <- wine[train_index, ]
+test <- wine[-train_index, ]
+
+dim(train)
+dim(test)
+```
+The dataset was split into a training set of 3,918 observations (80%) and a
+test set of 980 observations (20%), using set.seed(2451) to ensure the split
+is reproducible.
+
+## Part 2: Multiple Linear Regression (MLR)
+```{r}
+train_scaled <- train
+train_scaled[, 1:11] <- scale(train[, 1:11])
+
+test_scaled <- test
+test_scaled[, 1:11] <- scale(test[, 1:11],
+                              center = attr(scale(train[, 1:11]), "scaled:center"),
+                              scale = attr(scale(train[, 1:11]), "scaled:scale"))
+
+mlr_model <- lm(quality ~ ., data = train_scaled)
+summary(mlr_model)
+```
+
+The MLR model was fit on the standardized training predictors. Several
+predictors are highly significant, including volatile acidity, residual
+sugar, density, pH, sulphates, and alcohol (all p < 0.001), while citric acid,
+chlorides, and total sulfur dioxide are not statistically significant. Alcohol
+and residual sugar have the strongest positive effects on quality, while
+volatile acidity and density have the strongest negative effects. The model
+explains about 28.3% of the variance in wine quality (R² = 0.2834), indicating
+that a substantial portion of quality variation is not captured by these
+linear physicochemical predictors alone.
+
+```{r}
+mlr_pred <- predict(mlr_model, newdata = test_scaled)
+mlr_rmse <- sqrt(mean((test_scaled$quality - mlr_pred)^2))
+mlr_rmse
+```
+The MLR model achieved a test set RMSE of 0.7213, meaning predictions of
+wine quality deviate from actual scores by about 0.72 points on average.
+
+## Part 3: Principal Components Regression (PCR)
+
+### Why Standardize Before PCA/PCR?
+
+Standardization is essential before PCA and PCR because both methods rely on
+variance to determine the direction of principal components. If predictors
+are left on their original scales, variables with larger numeric ranges (e.g.
+total sulfur dioxide, which ranges up to ~289) would dominate the variance
+structure and disproportionately influence the components, even if they are
+not more informative than variables on smaller scales (e.g. chlorides).
+Standardizing gives each predictor equal weight in determining the principal
+components.
+
+### MLR vs PCR: Theoretical Differences
+
+Classical MLR estimates coefficients directly on the original predictors,
+which can become unstable when predictors are highly correlated
+(multicollinearity) — coefficient estimates can have inflated variance and be
+difficult to interpret reliably. PCR addresses this by first transforming the
+correlated predictors into a smaller set of uncorrelated principal
+components (linear combinations of the original variables that capture
+maximum variance), then regressing the response on a subset of these
+components. This reduces dimensionality and eliminates multicollinearity
+among the components used in the regression, generally producing more stable
+predictions at some cost to direct interpretability of individual predictor
+effects.
+
+```{r}
+set.seed(2451)
+pcr_model <- pcr(quality ~ ., data = train_scaled, scale = FALSE, validation = "CV")
+summary(pcr_model)
+```
+
+### Selecting the Optimal Number of Components
+```{r}
+validationplot(pcr_model, val.type = "RMSEP")
+```
+Based on the 10-fold cross-validated RMSEP values, prediction error decreases
+steadily as more components are added, with the lowest CV RMSEP at 11
+components (0.7636) — using all available components. However, the RMSEP
+curve flattens considerably after around 9–10 components (0.7669 and 0.7644
+respectively), meaning additional components beyond that point yield only
+marginal improvement. Since using all 11 components provides no dimension
+reduction benefit over MLR, we select 10 components as the optimal choice,
+balancing near-minimal prediction error with a slightly more parsimonious
+model than the full 11-component (equivalent to MLR) solution.
+
+```{r}
+pcr_pred <- predict(pcr_model, newdata = test_scaled, ncomp = 10)
+pcr_rmse <- sqrt(mean((test_scaled$quality - pcr_pred)^2))
+pcr_rmse
+```
+The PCR model using 10 components achieved a test set RMSE of 0.7252, very
+close to the MLR RMSE of 0.7213.
+
+## Part 4: Model Comparison and Interpretation
+
+### RMSE Comparison
+
+The MLR model gave a test RMSE of 0.7213, while the PCR model (using 10
+components) gave a test RMSE of 0.7252. This means MLR performed slightly
+better on the test set, though the difference between the two is very small.
+
+### Why PCR Performed the Way It Did
+
+Although the correlation analysis in Part 1 revealed some meaningful
+multicollinearity (e.g. density with alcohol and residual sugar, free vs.
+total sulfur dioxide), it was not severe enough to destabilize the MLR
+coefficient estimates or inflate test error substantially. Since PCR needed
+nearly all 11 components (10 of 11) to reach its best performance, it gained
+little from dimensionality reduction — most of the original predictors
+carried unique, useful information for predicting quality rather than
+redundant variance. As a result, PCR essentially approximated the same
+information as MLR, but through transformed components, gaining no real
+accuracy advantage and performing marginally worse.
+
+### Trade-offs: Interpretability vs. Predictive Accuracy/Stability
+
+MLR coefficients are directly interpretable — each coefficient represents the
+expected change in wine quality for a one-unit (standardized) increase in a
+specific predictor, holding others constant. This makes MLR useful for
+understanding which physicochemical properties matter and by how much. PCR,
+by contrast, expresses the response as a function of principal components,
+which are linear combinations of many original predictors. This makes
+individual component coefficients difficult to translate back into practical,
+predictor-specific insight, even though PCR can offer more stable estimates
+when multicollinearity is severe. In this dataset, since multicollinearity
+was only moderate, the interpretability of MLR was preserved without a
+meaningful sacrifice in predictive accuracy, making MLR the more practical
+choice here.

@@ -1,0 +1,142 @@
+---
+title: "Exercise 8: Hotelling's T2 Tests, Confidence Regions and One-Way MANOVA"
+author: '246142A : Adithya Wijesinghe'
+date: "2026-10-01"
+output: github_document
+---
+
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = FALSE)
+```
+
+```{r helper}
+hotelling2 <- function(x, y, alpha = 0.05) {
+  n1 <- nrow(x); n2 <- nrow(y); p <- ncol(x)
+  d  <- colMeans(x) - colMeans(y)
+  Sp <- ((n1-1)*cov(x) + (n2-1)*cov(y)) / (n1+n2-2)
+  T2 <- as.numeric(t(d) %*% solve(Sp * (1/n1 + 1/n2)) %*% d)
+  crit <- (n1+n2-2)*p/(n1+n2-p-1) * qf(1-alpha, p, n1+n2-p-1)
+  Fst  <- T2 * (n1+n2-p-1) / ((n1+n2-2)*p)
+  pval <- 1 - pf(Fst, p, n1+n2-p-1)
+  list(T2 = T2, crit = crit, F = Fst, p.value = pval, diff = d, Sp = Sp, n1 = n1, n2 = n2)
+}
+```
+
+# Question 1 – Hook-billed kites
+
+```{r q1-data}
+male   <- as.matrix(read.table("T6-11.dat")); colnames(male)   <- c("x1", "x2")
+female <- as.matrix(read.table("T5-12.dat")); colnames(female) <- c("x1", "x2")
+```
+
+## (a) Scatter plot and outlier check
+
+```{r q1a, fig.height=4.5, fig.width=6}
+plot(male, pch = 19, xlab = "Tail length x1 (mm)", ylab = "Wing length x2 (mm)",
+     main = "Male hook-billed kites")
+points(male[31, 1], male[31, 2], col = "red", pch = 19, cex = 1.5)
+text(male[31, 1], male[31, 2], "obs 31", pos = 2, col = "red")
+
+d2 <- mahalanobis(male, colMeans(male), cov(male))
+sort(d2, decreasing = TRUE)[1:3]
+qchisq(0.995, 2)
+```
+
+**Answer:** Obs 31 (x1 = 284, x2 = 277) is a clear outlier. Its z-score on x1 is about 5.5 and its Mahalanobis d² is 36.3, against a χ²₂ (.995) cutoff of 10.6. The next largest d² is only 5.2.
+
+## (b) Test of equal mean vectors (α = 0.05)
+
+H0: μ_male = μ_female. Run three ways: obs 31 kept, removed, and corrected to x1 = 184.
+
+```{r q1b}
+male_rm <- male[-31, ]
+male_fx <- male; male_fx[31, 1] <- 184
+
+res <- list(`Original (x1=284)` = hotelling2(male,    female),
+            `Obs 31 removed`    = hotelling2(male_rm, female),
+            `Obs 31 x1=184`     = hotelling2(male_fx, female))
+
+knitr::kable(do.call(rbind, lapply(res, function(r)
+  data.frame(T2 = r$T2, crit = r$crit, F = r$F, p.value = r$p.value))),
+  digits = 5)
+```
+
+**Answer:** Yes, it matters.
+
+| Male data | T² | p-value | Decision |
+|---|---|---|---|
+| Original (x1 = 284) | 3.64 | 0.171 | Fail to reject |
+| Obs 31 removed | 24.97 | 0.00002 | Reject |
+| Obs 31 x1 = 184 | 25.66 | 0.00001 | Reject |
+
+Keeping 284 inflates the male tail variance and mean, hiding the difference. Removing the point or correcting it to 184 gives the same conclusion: the mean vectors differ (c² = 6.27).
+
+## (c) Are males or females larger?
+
+```{r q1c}
+a <- res[["Obs 31 x1=184"]]
+for (i in 1:2) {
+  se <- sqrt(a$Sp[i, i] * (1/a$n1 + 1/a$n2))
+  h  <- sqrt(a$crit) * se
+  cat(sprintf("x%d: diff (M-F) = %.2f, 95%% simultaneous CI [%.2f, %.2f]\n",
+              i, a$diff[i], a$diff[i] - h, a$diff[i] + h))
+}
+t.test(male_fx[, 1], female[, 1], var.equal = TRUE)
+t.test(male_fx[, 2], female[, 2], var.equal = TRUE)
+```
+
+**Answer:** Females are larger, through tail length only. Female tails are about 6.5 mm longer (simultaneous CI −11.9 to −1.2, t-test p = 0.003). Wing length shows no difference (CI −6.2 to 8.3).
+
+# Question 2 – Egyptian skulls
+
+```{r q2-data}
+sk <- read.table("T6-13.dat"); names(sk) <- c("x1", "x2", "x3", "x4", "period")
+sk$period <- factor(sk$period)
+Y <- as.matrix(sk[, 1:4])
+table(sk$period)
+```
+
+## One-way MANOVA (α = 0.05)
+
+```{r q2-manova}
+fit <- manova(Y ~ period, data = sk)
+summary(fit, test = "Wilks")
+summary(fit, test = "Pillai")
+summary(fit, test = "Hotelling-Lawley")
+summary(fit, test = "Roy")
+summary.aov(fit)
+```
+
+**Answer:** Wilks' Λ = 0.830, F(8, 168) = 2.05, p = 0.044, so reject H0: mean skull measurements differ across the three periods. The result is borderline (Pillai p = 0.049). Univariate follow-ups show differences in x1 (max breadth, p = 0.030) and x3 (basialveolar length, p = 0.025), but not x2 (p = 0.63) or x4 (p = 0.90).
+
+## Are the MANOVA assumptions realistic?
+
+```{r q2-assump, fig.height=4.5, fig.width=5}
+R <- residuals(fit)
+
+# Univariate normality of residuals
+sapply(1:4, function(j) shapiro.test(R[, j])$p.value)
+
+# Multivariate normality: chi-square Q-Q plot
+S  <- cov(R) * (nrow(R) - 1) / (nrow(R) - nlevels(sk$period))
+dj <- mahalanobis(R, rep(0, 4), S)
+qq <- qchisq(ppoints(length(dj)), df = 4)
+qqplot(qq, dj, xlab = "chi-square(4) quantiles", ylab = "ordered d^2")
+abline(0, 1)
+cor(sort(dj), qq)
+
+# Equal covariance matrices: Box's M
+if (requireNamespace("biotools", quietly = TRUE)) {
+  biotools::boxM(Y, sk$period)
+} else {
+  message("install.packages('biotools') to run Box's M")
+}
+```
+
+**Answer:** Mostly yes.
+
+- **Independence:** assumed (separate skulls), but it cannot be fully checked. Samples span thousands of years and may be related populations.
+- **Normality:** Shapiro p > 0.26 for all four variables, and the χ² Q-Q correlation is 0.996. There are no gross departures.
+- **Equal covariances:** Box's M = 22.5, χ²(20) = 21.05, p = 0.394. There is no evidence against equality, and equal group sizes (30 each) help robustness.
+- **Caveat:** n = 30 per group with 4 variables is modest, so the tests have limited power. The MANOVA result is marginal, so state conclusions cautiously.

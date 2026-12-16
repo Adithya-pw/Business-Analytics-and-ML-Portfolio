@@ -1,0 +1,276 @@
+---
+title: "Exercise 9: Multivariate Multiple Regression (Pulp Fibre and Paper Properties)"
+author: '246142A : Adithya Wijesinghe'
+date: "2026-10-16"
+output: github_document
+---
+
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = FALSE,
+                      fig.width = 7, fig.height = 6)
+```
+
+# Data
+
+The data set contains n = 62 observations of pulp fibre characteristics and the paper made from them.
+Responses: **BL** (breaking length), **EM** (elastic modulus), **SF** (stress at failure), **BS** (burst strength).
+Predictors: **AFL** (arithmetic fiber length), **LFF** (long fiber fraction), **FFF** (fine fiber fraction), **ZST** (zero span tensile).
+
+```{r data}
+pulp <- na.omit(read.table("T7-7.dat", header = TRUE))
+n <- nrow(pulp)
+str(pulp)
+summary(pulp)
+round(cor(pulp), 2)
+```
+
+**Comment.** The four responses are very highly correlated (r = 0.87–0.99), so the paper properties move together – this motivates the multivariate analysis in part (b). Among predictors, AFL and LFF are strongly correlated (r = 0.91), and ZST is correlated with all the other predictors (|r| ≈ 0.8). Predictor collinearity is checked below.
+
+```{r vif}
+preds <- c("AFL", "LFF", "FFF", "ZST")
+vif <- sapply(preds, function(v) {
+  f <- reformulate(setdiff(preds, v), response = v)
+  1 / (1 - summary(lm(f, data = pulp))$r.squared)
+})
+round(vif, 2)
+```
+
+**Comment.** VIFs are about 6 for AFL and LFF, and about 3–4 for FFF and ZST. This is moderate collinearity (no VIF above 10): coefficients are estimable, but AFL and LFF share information, so one of them can look non-significant individually.
+
+# (a) Separate regressions for BL, EM, SF, BS
+
+## (i) Fitting the models
+
+The full model with all four predictors is fitted first; backward elimination by AIC (`step`) then gives the final model.
+
+```{r fit-full}
+responses <- c("BL", "EM", "SF", "BS")
+full <- lapply(responses, function(y)
+  lm(reformulate(preds, response = y), data = pulp))
+names(full) <- responses
+
+for (y in responses) {
+  cat("\n==================== Full model for", y, "====================\n")
+  print(summary(full[[y]]))
+}
+```
+
+```{r step}
+final <- lapply(full, function(m) step(m, direction = "backward", trace = 0))
+for (y in responses) {
+  cat("\n==================== Selected model for", y, "====================\n")
+  print(formula(final[[y]]))
+  print(summary(final[[y]]))
+}
+
+comp <- data.frame(
+  Response = responses,
+  Full_R2  = sapply(full,  function(m) summary(m)$r.squared),
+  Final_R2 = sapply(final, function(m) summary(m)$r.squared),
+  Final_adjR2 = sapply(final, function(m) summary(m)$adj.r.squared),
+  Final_sigma = sapply(final, function(m) summary(m)$sigma),
+  Dropped  = sapply(final, function(m) {
+    d <- setdiff(preds, attr(terms(m), "term.labels"))
+    if (length(d) == 0) "none" else paste(d, collapse = ", ")
+  })
+)
+print(comp, digits = 3, row.names = FALSE)
+```
+
+**Interpretation of the fitted models**
+
+| Response | Selected model | R² | Comment |
+|---|---|---|---|
+| BL | −74.23 − 3.12 AFL + 0.098 LFF + 0.049 FFF + 85.08 ZST | 0.747 | All four kept. ZST (p < 0.001), LFF (p = 0.004), FFF (p = 0.010) significant; AFL (p = 0.11) retained by AIC but not significant. |
+| EM | −24.69 − 0.785 AFL + 0.0083 FFF + 29.73 ZST | 0.780 | LFF dropped (p = 0.22 in full model). ZST (p < 0.001) and AFL (p = 0.011) significant; FFF borderline (p = 0.056). |
+| SF | −45.76 − 1.486 AFL + 0.047 LFF + 0.0253 FFF + 45.80 ZST | 0.817 | All four kept. ZST (p < 0.001), LFF (p = 0.001), FFF (p = 0.003) significant; AFL marginal (p = 0.078). |
+| BS | −17.00 + 0.0224 LFF + 0.0120 FFF + 15.77 ZST | 0.757 | AFL dropped (p = 0.22 in full model). All remaining terms significant (p < 0.01). |
+
+* **ZST is the dominant predictor for every response** (positive effect, p < 0.001 everywhere). ZST has a small scale (sd ≈ 0.03), so the large coefficient is expected: a 1-sd increase in ZST raises BL by about 2.5 units, holding other predictors fixed.
+* A higher long-fibre fraction (LFF) and fine-fibre fraction (FFF) are associated with higher BL, SF and BS, after adjusting for the other predictors.
+* The AFL coefficient is negative in every model, even though AFL is positively correlated with each response. This is a collinearity effect (AFL and LFF are correlated at 0.91), so AFL's negative sign should not be read causally.
+* The models explain 75–82 % of the variation; the residual standard errors are about 1.50 (BL), 0.345 (EM), 0.647 (SF) and 0.350 (BS) – SF is the best-fitted response.
+
+## (ii) Residual analysis, outliers and leverage
+
+Rules of thumb used: leverage h > 2p/n; |externally studentized residual| > 2 (> 3 is a clear outlier); Cook's D > 4/n (> 1 is a serious concern).
+
+```{r diag-fun}
+diag_tab <- function(fit) {
+  p <- length(coef(fit))
+  d <- data.frame(obs = seq_len(nobs(fit)),
+                  leverage = hatvalues(fit),
+                  rstudent = rstudent(fit),
+                  cooks_D  = cooks.distance(fit))
+  d[d$leverage > 2 * p / nobs(fit) | abs(d$rstudent) > 2 |
+      d$cooks_D > 4 / nobs(fit), ]
+}
+```
+
+```{r diag-plots, fig.height=7}
+for (y in responses) {
+  m <- final[[y]]
+  cat("\n=== ", y, ": cutoffs  2p/n = ", round(2 * length(coef(m)) / n, 3),
+      ",  4/n = ", round(4 / n, 3), " ===\n", sep = "")
+  par(mfrow = c(2, 2))
+  plot(m, which = c(1, 2, 4, 5), main = "", sub.caption = paste("Model for", y))
+  par(mfrow = c(1, 1))
+  print(round(diag_tab(m), 3), row.names = FALSE)
+  print(shapiro.test(residuals(m)))
+}
+```
+
+**Interpretation of the residual diagnostics**
+
+* **Linearity / constant variance.** The residuals-vs-fitted plots show no strong curvature or funnel shape, so the linear models are broadly adequate. The main departures come from a few points discussed next.
+* **Normality.** Shapiro–Wilk tests: EM (p ≈ 0.42) and SF (p ≈ 0.13) are consistent with normality. **BL (p ≈ 0.004) and BS (p < 0.001) are not** – their Q–Q plots show a heavy lower tail caused by a few large negative residuals.
+* **Outliers.** Observations **52** (externally studentized residual ≈ −4.2 for BL, −4.1 for BS, −2.7 for SF), **56** (≈ −2.6 BL, −3.7 SF, −3.5 BS) and **51** (≈ −2.6 BL, −2.6 BS) are over-predicted by the models. These three have almost no fine fibre (FFF ≈ 0, with obs 56 even slightly negative) and very high LFF, i.e. they sit at one extreme of the design. For EM the largest residual is obs **61** (≈ 2.5).
+* **Leverage.** Points with high leverage are observations 57–61 (and 46, 48 in the BL and SF models; 18 in the EM and BS models). They are the samples with very low LFF / low AFL and/or extreme FFF (obs 60 has the largest leverage, about 0.46–0.49), so they lie far from the bulk of the predictor space. Most have small residuals, i.e. they are "good" leverage points that follow the fitted relationship.
+* **Influence.** Obs **61** is the most influential (Cook's D ≈ 0.63 for EM, 0.50 for SF, 0.28 for BL, 0.27 for BS), as it combines high leverage with a sizeable residual. Obs 52 is next (D ≈ 0.32–0.34 for BL and BS). **No Cook's D exceeds 1**, so no single observation dominates a fit.
+* **Conclusion.** The models are reasonably adequate. The non-normality for BL and BS is driven by obs 51, 52, 56, which look like genuinely unusual samples (near-zero fine fibre fraction). They are checked for influence in the sensitivity analysis below rather than deleted automatically.
+
+```{r sensitivity}
+# Sensitivity: refit without the three outlying observations 51, 52, 56
+out <- c(51, 52, 56)
+for (y in responses) {
+  m2 <- update(final[[y]], data = pulp[-out, ])
+  cat("\n---", y, "(without obs 51, 52, 56) ---\n")
+  print(round(cbind(with_all = coef(final[[y]]), without = coef(m2)), 4))
+  cat("R2:", round(summary(final[[y]])$r.squared, 3), "->",
+      round(summary(m2)$r.squared, 3),
+      "   Shapiro p:", round(shapiro.test(residuals(m2))$p.value, 3), "\n")
+}
+```
+
+**Comment.** Removing observations 51, 52 and 56 raises R² for BL (0.747 → 0.887), SF (0.817 → 0.883) and BS (0.757 → 0.899) and makes the residuals consistent with normality (Shapiro p ≈ 0.27, 0.26, 0.25 for BL, SF, BS). The signs and significance of ZST, LFF and FFF are unchanged, so the main conclusions are robust. The AFL coefficient shrinks towards zero for BL and SF (p = 0.82 and 0.65), confirming it adds little. For EM, the fit barely changes (R² 0.780 → 0.796).
+
+# (b) Multivariate multiple regression
+
+## (i) Model, coefficient matrix and error covariance
+
+Model: $\mathbf{Y} = \mathbf{Z}\boldsymbol{\beta} + \boldsymbol{\varepsilon}$, with $\mathbf{Y} = (BL, EM, SF, BS)$ and $\mathbf{Z} = (1, AFL, LFF, FFF, ZST)$, rows of $\boldsymbol\varepsilon$ i.i.d. $N_4(\mathbf 0, \boldsymbol\Sigma)$. The same predictors are used for all responses, so the multivariate least-squares estimate is $\hat{\boldsymbol\beta} = (\mathbf Z'\mathbf Z)^{-1}\mathbf Z'\mathbf Y$ (equal to the separate OLS fits column by column), and $\hat{\boldsymbol\Sigma} = \hat{\boldsymbol\varepsilon}'\hat{\boldsymbol\varepsilon}/(n-r-1)$ with $r = 4$.
+
+```{r mlm}
+mfit <- lm(cbind(BL, EM, SF, BS) ~ AFL + LFF + FFF + ZST, data = pulp)
+
+B <- coef(mfit)                      # 5 x 4 matrix of estimated coefficients
+cat("Estimated coefficient matrix (rows = intercept + predictors, cols = responses):\n")
+print(round(B, 4))
+
+E <- residuals(mfit)
+Sigma_hat <- crossprod(E) / df.residual(mfit)   # divisor n - r - 1 = 57
+cat("\nEstimated error covariance matrix:\n")
+print(round(Sigma_hat, 4))
+
+cat("\nResidual correlation matrix:\n")
+print(round(cov2cor(Sigma_hat), 2))
+```
+
+```{r wilks}
+# Marginal (drop-one) Wilks' lambda test for each predictor: H0: its row of beta = 0
+Efull <- crossprod(E)
+nu <- df.residual(mfit); m <- 4
+wilks <- t(sapply(preds, function(v) {
+  red <- update(mfit, as.formula(paste(". ~ . -", v)))
+  L  <- det(Efull) / det(crossprod(residuals(red)))
+  Fv <- (1 - L) / L * (nu - m + 1) / m          # exact F when 1 predictor is dropped
+  c(Wilks = L, F = Fv, df1 = m, df2 = nu - m + 1,
+    p.value = pf(Fv, m, nu - m + 1, lower.tail = FALSE))
+}))
+print(round(wilks, 4))
+```
+
+**Interpretation**
+
+* **Coefficient matrix** (columns BL, EM, SF, BS):
+
+| | BL | EM | SF | BS |
+|---|---|---|---|---|
+| Intercept | −74.2317 | −24.0147 | −45.7633 | −17.7273 |
+| AFL | −3.1203 | −1.1849 | −1.4857 | −0.5500 |
+| LFF | 0.0976 | 0.0091 | 0.0470 | 0.0292 |
+| FFF | 0.0494 | 0.0084 | 0.0253 | 0.0110 |
+| ZST | 85.0761 | 28.7548 | 45.7982 | 16.2199 |
+
+  Each entry is the expected change in that paper property for a one-unit increase in the predictor, other predictors fixed. These are identical to the full-model fits in part (a).
+
+* **Estimated error covariance matrix** $\hat{\boldsymbol\Sigma}$ (order BL, EM, SF, BS):
+
+| | BL | EM | SF | BS |
+|---|---|---|---|---|
+| BL | 2.2440 | 0.3980 | 0.9139 | 0.5109 |
+| EM | 0.3980 | 0.1179 | 0.1928 | 0.0893 |
+| SF | 0.9139 | 0.1928 | 0.4189 | 0.2097 |
+| BS | 0.5109 | 0.0893 | 0.2097 | 0.1217 |
+
+  The residuals remain strongly correlated even after accounting for the four predictors (r from 0.75 for EM–BS up to 0.98 for BL–BS). The four paper properties share a lot of unexplained variation, so analysing them jointly is justified; separate analyses ignore this.
+
+* **Joint tests (Wilks' Λ, F with 4 and 54 df).**
+  ZST: Λ = 0.305, F = 30.8, p < 0.001 (very strong);
+  LFF: Λ = 0.596, F = 9.16, p < 0.001 (strong);
+  FFF: Λ = 0.789, F = 3.62, p = 0.011 (significant);
+  AFL: Λ = 0.843, F = 2.51, p = 0.053 (borderline).
+  So ZST, LFF and FFF clearly affect the set of paper properties jointly. AFL is only borderline once the others are in the model (collinearity with LFF), so a reduced model without AFL is a reasonable simplification, although the full four-predictor model is kept here.
+
+## (ii) Residual analysis and outliers (multivariate)
+
+```{r mlm-diag, fig.height=7}
+# Pairwise residual scatter and marginal checks
+pairs(E, main = "Residuals of the multivariate model", pch = 19, cex = 0.6)
+
+par(mfrow = c(2, 2))
+for (y in responses) {
+  qqnorm(E[, y], main = paste("Normal Q-Q of residuals:", y), pch = 19, cex = 0.7)
+  qqline(E[, y])
+}
+par(mfrow = c(1, 1))
+sapply(as.data.frame(E), function(x) shapiro.test(x)$p.value)
+
+# Fitted vs residuals
+par(mfrow = c(2, 2))
+for (y in responses) {
+  plot(fitted(mfit)[, y], E[, y], pch = 19, cex = 0.7,
+       xlab = "Fitted", ylab = "Residual", main = y)
+  abline(h = 0, lty = 2)
+}
+par(mfrow = c(1, 1))
+
+# Multivariate outlier check: squared Mahalanobis distances of residuals
+d2 <- mahalanobis(E, center = rep(0, 4), cov = Sigma_hat)
+c975 <- qchisq(0.975, 4); c999 <- qchisq(0.999, 4)
+cat("Cutoffs: chi2(4) 97.5% =", round(c975, 2), "; 99.9% =", round(c999, 2), "\n")
+
+par(mfrow = c(1, 2))
+qqplot(qchisq(ppoints(n), df = 4), d2, pch = 19, cex = 0.7,
+       xlab = "Chi-square(4) quantiles", ylab = "Squared Mahalanobis distance",
+       main = "Chi-square Q-Q plot of residuals")
+abline(0, 1)
+plot(d2, pch = 19, cex = 0.7, xlab = "Observation", ylab = "d^2",
+     main = "Squared Mahalanobis distances")
+abline(h = c(c975, c999), lty = c(2, 3))
+text(which(d2 > c975), d2[d2 > c975], labels = which(d2 > c975), pos = 4)
+par(mfrow = c(1, 1))
+
+print(round(sort(d2, decreasing = TRUE)[1:5], 2))
+which(d2 > c975)
+
+# Leverage (same for all responses since the design matrix is common)
+h <- hatvalues(mfit)
+cat("High leverage (h > 2p/n = ", round(2 * 5 / n, 3), "): ",
+    paste(which(h > 2 * 5 / n), collapse = ", "), "\n", sep = "")
+```
+
+**Interpretation of the multivariate residual analysis**
+
+* **Normality.** Marginally, the residuals of EM and SF look normal, while BL and BS depart from normality (Shapiro–Wilk p ≈ 0.004 and < 0.001), again through a heavy lower tail. The chi-square Q–Q plot of the squared Mahalanobis distances follows the reference line for the bulk of the data and bends away only at the top, so the multivariate normal assumption is acceptable apart from a few extreme points.
+* **Outliers.** Using the χ²(4) cutoffs (11.14 at 97.5 %, 18.47 at 99.9 %), three observations are flagged: **obs 51 (d² ≈ 30.2), obs 56 (d² ≈ 30.1) and obs 52 (d² ≈ 18.9)**. All three exceed the 99.9 % cutoff, so they are genuine multivariate outliers. They are the same observations that were over-predicted in the separate BL, SF and BS regressions (high LFF, near-zero FFF). The next largest distance (obs 22, d² ≈ 9.5) is below the cutoff.
+* **Leverage.** High-leverage points (h > 10/62 ≈ 0.161) are observations 46, 48 and 57–61, which are extreme in predictor space (low LFF / low AFL, large FFF) but are not outlying in their residuals.
+* **No systematic pattern** is visible in the residual-vs-fitted plots, so the linear form is adequate.
+
+# Overall conclusions
+
+1. ZST is the key driver of all four paper properties; LFF and FFF contribute positively (BL, SF, BS), while AFL adds little once LFF is in the model (negative sign due to collinearity).
+2. Linear models explain 75–82 % of the variance, with SF fitted best (R² = 0.82).
+3. The only serious departures from the model assumptions come from three observations (51, 52, 56) with near-zero fine-fibre fraction. They produce non-normal residuals for BL and BS and show up as multivariate outliers. No observation has Cook's D > 1, so the main conclusions are stable; these samples may reflect measurement or recording problems (obs 56 has a negative FFF, which is suspicious).
+4. The strong residual correlation among the four responses supports the multivariate regression: the estimated coefficients are the same as the separate fits, but the joint (Wilks) tests and $\hat{\boldsymbol\Sigma}$ account for the dependence among BL, EM, SF and BS.

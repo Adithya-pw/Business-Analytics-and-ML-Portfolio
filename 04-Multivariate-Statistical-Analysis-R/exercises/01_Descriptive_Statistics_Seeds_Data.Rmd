@@ -1,0 +1,118 @@
+---
+title: "Exercise 1: Descriptive Statistics and Graphical Summaries (Seeds Data)"
+author: '246142A : Adithya Wijesinghe'
+date: "2026-08-02"
+output: github_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+---------------------------------------------------------
+### Let's consider the "Wheat Seeds" data set on https://machinelearningmastery.com/standard-machine-learning-datasets/. For more information about the data set, refer to http://archive.ics.uci.edu/dataset/236/seeds.
+
+```{r comment=NA}
+seed <- read.table("http://archive.ics.uci.edu/ml/machine-learning-databases/00236/seeds_dataset.txt")
+View(seed)
+colnames(seed) <- c("Area", "Peri", "Comp", "LenK", "WidK", "ACoef", "LenG", "Type")
+```
+
+### Q1: How many variables and observations are in the data set? 
+
+```{r comment=NA}
+dim(seed)
+
+```
+
+### Q2: Check if there are any missing values in any of the variables.
+
+```{r comment=NA}
+colSums(is.na(seed))
+
+```
+
+### Q3: Examine the data type of each variable and convert the "Type" (wheat type) variable into a factor variable.
+
+```{r comment=NA}
+str(seed)
+seed$Type <- factor(seed$Type ,labels = c("Kama", "Rosa", "Canadian"))
+str(seed$Type)
+
+```
+
+### Q4: How many observations are there in each wheat variety?
+
+```{r comment=NA}
+table(seed$Type)
+
+```
+
+### Q5: Calculate five-point summary statistics for each numerical variable.
+
+```{r comment=NA}
+summary(seed[,1:7])
+
+```
+
+### Q6: Compute the sample mean vector, sample variance-covariance matrix, and the sample correlation matrix. 
+
+```{r comment=NA}
+colMeans(seed[, 1:7])
+
+cov(seed[, 1:7])
+
+cor(seed[, 1:7])
+
+```
+
+### Q7: Produce boxplots and histograms only for the first two variables ("Area" and "Peri") separated by wheat variety.
+
+```{r comment=NA}
+
+par(mfrow = c(1,2))
+boxplot(Area ~ Type, data = seed, main = "Area by Variety" , xlab = "Type", ylab = "Area")
+boxplot(Peri ~ Type, data = seed, main = "Perimeter by Variety" , xlab = "Type", ylab = "Peri")
+
+
+par(mfrow = c(2, 3))
+for (t in levels(seed$Type)) {
+  hist(seed$Area[seed$Type == t], main = paste("Area - ", t), xlab = "Area")
+}
+for (t in levels(seed$Type)) {
+  hist(seed$Peri[seed$Type == t], main = paste("Peri - ", t), xlab = "Peri")
+}
+
+```
+
+### Q8: Produce a scatterplot matrix of all numerical variables separated by each wheat variety.
+
+```{r comment=NA}
+pairs(seed[, 1:7], col = seed$Type, pch = 19, main = "Scatterplot Matrix by Variety")
+
+```
+
+### Q9: Based on the scatterplot matrix in Q8 and the sample correlation matrix in Q6, briefly summarize the relationships between the variables. Which variables are highly correlated (i.e., |r| > 0.8)?
+
+Area and Peri (r = 0.9943409)
+Area and LenK (r = 0.9499854)
+Area and WidK (r = 0.9707706)
+Area and LenG (r = 0.86369275)
+Peri and LenK (r = 0.9724223)
+Peri and WidK (r = 0.9448294)
+Peri and LenG (r = 0.89078390)
+LenK and WidK (r = 0.8604149)
+LenK and LenG (r = 0.93280609)
+
+
+### Q10: Produce a parallel coordinates plot that includes all numerical variables.
+
+```{r comment=NA, message=FALSE, warning=FALSE}
+library(MASS)
+parcoord(seed[, 1:7], col = seed$Type)
+
+odr_cols <- c("Area", "Peri", "LenK", "LenG", "WidK", "Comp", "ACoef")
+parcoord(seed[, odr_cols], col = seed$Type, lty = 1)
+legend("topright", legend = levels(seed$Type) , col = 1:3, lty = 1, title = "Variety")
+
+```

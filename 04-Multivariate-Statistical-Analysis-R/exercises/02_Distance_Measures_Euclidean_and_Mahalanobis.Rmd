@@ -1,0 +1,82 @@
+---
+title: "Exercise 2: Covariance, Correlation and Distance Measures (Euclidean and Mahalanobis)"
+author: '246142A : Adithya Wijesinghe'
+date: "2026-08-07"
+output: github_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+---------------------------------------------------------
+### (a) A scatterplot matrix of all variables
+
+```{r comment=NA}
+
+X <- data.frame(
+  X1 = c(9, 2, 6, 5, 8),
+  X2 = c(12, 8, 6, 4, 10),
+  X3 = c(3, 4, 0, 2, 1)
+)
+
+pairs(X, main = "Scatterplot Matrix")
+```
+
+### (b) The sample mean vector, the sample variance-covariance matrix, and the sample correlation matrix. 
+
+```{r comment=NA}
+
+x_bar <- colMeans(X)
+S <- cov(X)
+R <- cor(X)
+
+x_bar
+S
+R
+
+```
+
+### (c) Summary of the relationships between the variables
+
+```{r comment=NA}
+
+# Moderate positive linear relationship between X1 and X2 (r = 0.577).
+# Moderate negative linear relationship between X1 and X3 (r = -0.404).
+# Weak positive linear relationship between X2 and X3 (r = 0.300).
+
+```
+
+### (d) Euclidean distance between each pair of measurements
+
+```{r comment=NA}
+
+euclidean_dist <- dist(X, method = "euclidean")
+euclidean_dist
+
+```
+
+### (e) Mahalanobis distance between each measurement and the mean vector of the data
+
+```{r comment=NA}
+
+S <- cov(X)
+x_bar <- colMeans(X)
+
+d_M <- sqrt(mahalanobis(X, center = x_bar, cov = S))
+d_M
+
+```
+
+### (f) Mahalanobis distance between two points (9,12,3) and (5,4,2)
+```{r comment=NA}
+
+p1 <- c(9, 12, 3)
+p2 <- c(5, 4, 2)
+diff <- p1 - p2
+
+d_f <- sqrt(t(diff) %*% solve(S) %*% diff)
+d_f
+
+
+```

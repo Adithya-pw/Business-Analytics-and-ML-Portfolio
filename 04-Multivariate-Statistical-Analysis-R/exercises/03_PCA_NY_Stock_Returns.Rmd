@@ -1,0 +1,86 @@
+---
+title: "Exercise 3: Principal Component Analysis of NY Stock Returns"
+author: '246142A : Adithya Wijesinghe'
+date: "2026-08-14"
+output: github_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+---------------------------------------------------------
+### (a) Check the correlations between rates-of-return for five stocks. Do you see any multicollinearity in the stock rates-of-return data?
+
+```{r comment=NA}
+stocks <- read.csv("NYStocks.csv")
+
+cor_matrix <- cor(stocks)
+round(cor_matrix, 4)
+
+```
+
+### (b) Perform a PCA using all five stocks. Interpret the first three PCs.
+
+```{r comment=NA}
+pca_result <- prcomp(stocks, scale. = TRUE)
+
+round(pca_result$rotation[, 1:3], 4)
+
+```
+
+### (c) Determine the proportion of the total sample variance explained by the first three PCs.
+
+```{r comment=NA}
+pca_summary <- summary(pca_result)
+round(pca_summary$importance[, 1:3], 4)
+
+```
+
+### (d) Determine the number of components to effectively summarize the variability of the data using
+#### (i) The proportion of variation explained,
+#### (ii) A scree plot, and
+#### (iii) Kaiser-Guttman criterion
+
+```{r comment=NA}
+# (i)
+round(pca_summary$importance[3, ], 4)
+
+# (ii)
+screeplot(pca_result, type = "lines", main = "Scree Plot")
+abline(h = 1, col = "red", lty = 2)
+
+# (iii)
+eigenvalues <- pca_result$sdev^2
+names(eigenvalues) <- paste0("PC", 1:5)
+round(eigenvalues, 4)
+
+```
+
+### (e) Create a scatterplot based on PCs. What can you conclude?
+
+```{r comment=NA}
+plot(pca_result$x[, 1], pca_result$x[, 2],
+     xlab = "PC1 (48.75%)", ylab = "PC2 (28.14%)",
+     main = "Scatterplot of PC1 vs PC2",
+     pch = 19, col = "blue")
+abline(h = 0, v = 0, lty = 2, col = "gray")
+
+```
+
+### (f) Use biplots to check how the initial variables contribute to the first three PCs and how the observations are explained by the components.
+
+```{r comment=NA}
+
+biplot(pca_result, choices = 1:2, main = "Biplot: PC1 vs PC2")
+
+
+biplot(pca_result, choices = c(1, 3), main = "Biplot: PC1 vs PC3")
+
+```
+
+### (g) Given the results in Parts (a) - (f), do you feel that the stock rates-of-return data can be summarized in fewer than five dimensions? Explain.
+
+Yes. The 5 stock return series can be effectively summarized in 2 dimensions (or at most 3).
+2 dimensions (PC1 and PC2) capture 76.89% of the total variance, satisfy the Kaiser-Guttman criterion ($\lambda > 1$), and align with the elbow of the scree plot.
+Economically, 2 dimensions represent the two major underlying systematic drivers: overall market return movement (PC1) and sector-specific differentiation between banking and energy stocks (PC2).

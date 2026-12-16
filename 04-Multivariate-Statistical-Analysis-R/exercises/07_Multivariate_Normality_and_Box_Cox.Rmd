@@ -1,0 +1,122 @@
+---
+title: "Exercise 7: Assessing Normality and Box-Cox Transformations"
+author: '246142A : Adithya Wijesinghe'
+date: "2026-09-25"
+output: github_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+---------------------------------------------------------------------------------------------
+### (a)
+
+```{r comment=NA}
+library(car)
+
+T46 <- read.table("T4-6.DAT", header = FALSE)
+colnames(T46) <- c("indep", "supp", "benev", "conform", "leader", "gender", "socio")
+
+data <- T46[, c("indep", "supp", "benev")]
+attach(data)
+
+# Q-Q plots
+par(mfrow = c(1, 3))
+qqnorm(indep, main = "Q-Q Plot: Independence"); qqline(indep, col = "red")
+qqnorm(supp, main = "Q-Q Plot: Support"); qqline(supp, col = "red")
+qqnorm(benev, main = "Q-Q Plot: Benevolence"); qqline(benev, col = "red")
+par(mfrow = c(1, 1))
+
+# Shapiro-Wilk tests
+shapiro.test(indep)
+shapiro.test(supp)
+shapiro.test(benev)
+```
+
+### (b) 
+
+```{r comment=NA}
+library(MVN)
+
+# Mardia's test (skewness and kurtosis)
+result <- mvn(data = data, mvn_test = "mardia")
+result$multivariate_normality
+
+# Chi-squared Q-Q plot
+plot(result, diagnostic = "multivariate", type = "qq")
+```
+
+### (c)
+
+```{r comment=NA}
+# Determine optimal Box-Cox power for each nonnormal variable
+pt_indep <- powerTransform(indep)
+pt_supp  <- powerTransform(supp)
+pt_benev <- powerTransform(benev)
+summary(pt_indep)
+summary(pt_supp)
+summary(pt_benev)
+
+# Apply the transformations
+indep_t <- bcPower(indep, coef(pt_indep))
+supp_t  <- bcPower(supp,  coef(pt_supp))
+benev_t <- bcPower(benev, coef(pt_benev))
+
+data_t <- data.frame(indep_t, supp_t, benev_t)
+
+# Re-check marginal normality of transformed data
+par(mfrow = c(1, 3))
+qqnorm(indep_t, main = "Q-Q Plot: Transformed Independence"); qqline(indep_t, col = "red")
+qqnorm(supp_t, main = "Q-Q Plot: Transformed Support"); qqline(supp_t, col = "red")
+qqnorm(benev_t, main = "Q-Q Plot: Transformed Benevolence"); qqline(benev_t, col = "red")
+par(mfrow = c(1, 1))
+
+shapiro.test(indep_t)
+shapiro.test(supp_t)
+shapiro.test(benev_t)
+```
+
+### (d) 
+
+```{r comment=NA}
+# Mardia's test on transformed data
+result_t <- mvn(data = data_t, mvn_test = "mardia")
+result_t$multivariate_normality
+
+# Chi-squared Q-Q plot for transformed data
+plot(result_t, diagnostic = "multivariate", type = "qq")
+```
+
+### (e)
+
+```{r comment=NA}
+# Dot plots
+par(mfrow = c(1, 3))
+stripchart(indep, method = "stack", main = "Dot Plot: Independence", pch = 19)
+stripchart(supp, method = "stack", main = "Dot Plot: Support", pch = 19)
+stripchart(benev, method = "stack", main = "Dot Plot: Benevolence", pch = 19)
+par(mfrow = c(1, 1))
+
+# Scatter plot matrix
+pairs(data, main = "Scatter Plot Matrix")
+
+# Generalized squared distances 
+S <- cov(data)
+xbar <- colMeans(data)
+d2 <- mahalanobis(data, center = xbar, cov = S)
+
+# Chi-squared quantile-comparison for the distances
+plot(qchisq(ppoints(nrow(data)), df = 3), sort(d2),
+     xlab = "Chi-squared Quantile", ylab = "Ordered Squared Distances",
+     main = "Chi-squared Plot of Generalized Distances")
+abline(a = 0, b = 1, col = "red")
+
+# Flag potential outliers 
+cutoff <- qchisq(0.975, df = 3)
+outliers <- which(d2 > cutoff)
+cutoff
+data[outliers, ]
+
+detach(data)
+```
